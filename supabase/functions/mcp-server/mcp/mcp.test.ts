@@ -201,6 +201,9 @@ const FAKE_USER_ID          = "00000000-0000-4000-8000-000000000010";
 const FAKE_OTHER_USER_ID    = "00000000-0000-4000-8000-000000000011";
 const FAKE_SHOPPING_LIST_ID = "00000000-0000-4000-8000-000000000050";
 const FAKE_ITEM_ID          = "00000000-0000-4000-8000-000000000060";
+// The mock user injected by callTool via requestContext (used by getUserId()).
+// Distinct from FAKE_USER_ID which is only used as authUserId for db.auth.getUser().
+const MOCK_CONTEXT_USER_ID  = "00000000-0000-0000-0000-000000000001";
 
 // ---------------------------------------------------------------------------
 // listRecipes — tested filter
@@ -604,4 +607,451 @@ Deno.test("unshareShoppingList: returns error when email not found", async () =>
   );
   const res = await callTool(db, "unshareShoppingList", { list_id: FAKE_SHOPPING_LIST_ID, email: "nobody@example.com" });
   assert(res.result?.isError, "expected error for unknown email");
+});
+
+// ---------------------------------------------------------------------------
+// Meal planning tools
+// ---------------------------------------------------------------------------
+
+const FAKE_MEAL_PLAN_ID    = "00000000-0000-4000-8000-000000000070";
+const FAKE_COOKING_PLAN_ID = "00000000-0000-4000-8000-000000000080";
+const FAKE_ENTRY_ID        = "00000000-0000-4000-8000-000000000090";
+
+// --- listMealPlans ----------------------------------------------------------
+
+Deno.test("listMealPlans: queries meal_plans and meal_plan_shares", async () => {
+  const db = createMockDb({
+    meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_USER_ID, name: "This week", description: null, created_at: "2026-01-01", updated_at: "2026-01-01" }]],
+    meal_plan_shares: [[]],
+  });
+  const res = await callTool(db, "listMealPlans", {});
+  assert(!res.result?.isError, "expected no error");
+  const body = JSON.parse(res.result!.content[0].text);
+  assertEquals(body.length, 1);
+  assertEquals(body[0].id, FAKE_MEAL_PLAN_ID);
+});
+
+Deno.test("listMealPlans: returns empty array when user has no plans", async () => {
+  const db = createMockDb({ meal_plans: [[]], meal_plan_shares: [[]] });
+  const res = await callTool(db, "listMealPlans", {});
+  assert(!res.result?.isError, "expected no error");
+  assertEquals(res.result?.content[0].text, "[]");
+});
+
+Deno.test("listMealPlans: includes shared plans for the caller", async () => {
+  const db = createMockDb({
+    meal_plans: [
+      [{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_OTHER_USER_ID, name: "Shared", description: null, created_at: "2026-01-01", updated_at: "2026-01-01" }],
+      // second call fetches the shared plan by id
+      [{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_OTHER_USER_ID, name: "Shared", description: null, created_at: "2026-01-01", updated_at: "2026-01-01" }],
+    ],
+    meal_plan_shares: [[{ plan_id: FAKE_MEAL_PLAN_ID }]],
+  });
+  const res = await callTool(db, "listMealPlans", {});
+  assert(!res.result?.isError, "expected no error");
+  const body = JSON.parse(res.result!.content[0].text);
+  assertEquals(body.length, 1);
+  assertEquals(body[0].id, FAKE_MEAL_PLAN_ID);
+});
+
+// --- createMealPlan ---------------------------------------------------------
+
+Deno.test("createMealPlan: inserts into meal_plans with provided name", async () => {
+  const db = createMockDb({
+    meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_USER_ID, name: "This week", description: null, created_at: "" }]],
+  });
+  const res = await callTool(db, "createMealPlan", { name: "This week" });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plans");
+  assert(b, "expected meal_plans builder");
+  assert(b.calls.some((c) => c.method === "insert"), "expected insert call");
+});
+
+Deno.test("createMealPlan: rejects empty name", async () => {
+  const db = createMockDb({ meal_plans: [[]] });
+  const res = await callTool(db, "createMealPlan", { name: "" });
+  assert(res.error || res.result?.isError, "expected validation error for empty name");
+});
+
+Deno.test("createMealPlan: includes description in insert payload when provided", async () => {
+  const db = createMockDb({
+    meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_USER_ID, name: "BBQ event", description: "Summer BBQ", created_at: "" }]],
+  });
+  const res = await callTool(db, "createMealPlan", { name: "BBQ event", description: "Summer BBQ" });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plans");
+  const insertCall = b.calls.find((c) => c.method === "insert");
+  assert(insertCall, "expected insert call");
+  assertEquals((insertCall.args[0] as Record<string, unknown>).description, "Summer BBQ");
+});
+
+// --- getMealPlan ------------------------------------------------------------
+
+Deno.test("getMealPlan: returns role=owner when caller is owner", async () => {
+  // getMealPlan resolves role via getUserId() which reads from requestContext.
+  // callTool injects mockUser with id MOCK_CONTEXT_USER_ID, so owner_id must match that.
+  const db = createMockDb({
+    meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, owner_id: MOCK_CONTEXT_USER_ID, name: "Plan", description: null, created_at: "", updated_at: "" }]],
+    meal_plan_shares: [[]],
+    meal_plan_entries: [[]],
+    cooking_plans: [[]],
+  });
+  const res = await callTool(db, "getMealPlan", { plan_id: FAKE_MEAL_PLAN_ID });
+  assert(!res.result?.isError, "expected no error");
+  const body = JSON.parse(res.result!.content[0].text);
+  assertEquals(body.role, "owner");
+  assert(Array.isArray(body.entries), "expected entries array");
+  assert(Array.isArray(body.cooking_plans), "expected cooking_plans array");
+});
+
+Deno.test("getMealPlan: returns role=member when caller is shared member", async () => {
+  // owner is someone else; caller (MOCK_CONTEXT_USER_ID) appears in share rows.
+  const db = createMockDb({
+    meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_OTHER_USER_ID, name: "Plan", description: null, created_at: "", updated_at: "" }]],
+    meal_plan_shares: [[{ user_id: MOCK_CONTEXT_USER_ID }]],
+    meal_plan_entries: [[]],
+    cooking_plans: [[]],
+  });
+  const res = await callTool(db, "getMealPlan", { plan_id: FAKE_MEAL_PLAN_ID });
+  assert(!res.result?.isError, "expected no error");
+  const body = JSON.parse(res.result!.content[0].text);
+  assertEquals(body.role, "member");
+});
+
+Deno.test("getMealPlan: returns role=viewer when caller has no access", async () => {
+  const db = createMockDb(
+    {
+      meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_OTHER_USER_ID, name: "Plan", description: null, created_at: "", updated_at: "" }]],
+      meal_plan_shares: [[]],
+      meal_plan_entries: [[]],
+      cooking_plans: [[]],
+    },
+    { authUserId: FAKE_USER_ID },
+  );
+  const res = await callTool(db, "getMealPlan", { plan_id: FAKE_MEAL_PLAN_ID });
+  assert(!res.result?.isError, "expected no error");
+  const body = JSON.parse(res.result!.content[0].text);
+  assertEquals(body.role, "viewer");
+});
+
+Deno.test("getMealPlan: entries ordered by planned_date then meal_type", async () => {
+  const db = createMockDb(
+    {
+      meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, owner_id: FAKE_USER_ID, name: "Plan", description: null, created_at: "", updated_at: "" }]],
+      meal_plan_shares: [[]],
+      meal_plan_entries: [[]],
+      cooking_plans: [[]],
+    },
+    { authUserId: FAKE_USER_ID },
+  );
+  await callTool(db, "getMealPlan", { plan_id: FAKE_MEAL_PLAN_ID });
+  const b = getBuilder(db, "meal_plan_entries");
+  assert(b, "expected meal_plan_entries builder");
+  const orderCalls = b.calls.filter((c) => c.method === "order");
+  assert(orderCalls.some((c) => c.args[0] === "planned_date"), "expected order by planned_date");
+  assert(orderCalls.some((c) => c.args[0] === "meal_type"), "expected order by meal_type");
+});
+
+// --- updateMealPlan ---------------------------------------------------------
+
+Deno.test("updateMealPlan: chains .update() and .eq('id', plan_id)", async () => {
+  const db = createMockDb({
+    meal_plans: [[{ id: FAKE_MEAL_PLAN_ID, name: "Renamed", description: null, updated_at: "" }]],
+  });
+  const res = await callTool(db, "updateMealPlan", { plan_id: FAKE_MEAL_PLAN_ID, name: "Renamed" });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plans");
+  assert(b.calls.some((c) => c.method === "update"), "expected update call");
+  assert(hadEqCall(b, "id", FAKE_MEAL_PLAN_ID), "expected eq on plan id");
+});
+
+Deno.test("updateMealPlan: rejects call with no fields", async () => {
+  const db = createMockDb({ meal_plans: [[]] });
+  const res = await callTool(db, "updateMealPlan", { plan_id: FAKE_MEAL_PLAN_ID });
+  assert(res.result?.isError, "expected error when no fields provided");
+});
+
+// --- deleteMealPlan ---------------------------------------------------------
+
+Deno.test("deleteMealPlan: chains .delete().eq('id', plan_id)", async () => {
+  const db = createMockDb({ meal_plans: [[]] });
+  const res = await callTool(db, "deleteMealPlan", { plan_id: FAKE_MEAL_PLAN_ID });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plans");
+  assert(b.calls.some((c) => c.method === "delete"), "expected delete call");
+  assert(hadEqCall(b, "id", FAKE_MEAL_PLAN_ID), "expected eq on plan id");
+});
+
+// --- shareMealPlan ----------------------------------------------------------
+
+Deno.test("shareMealPlan: calls rpc lookup then inserts share row", async () => {
+  const db = createMockDb(
+    { meal_plan_shares: [[]] },
+    { rpcResult: FAKE_OTHER_USER_ID, authUserId: FAKE_USER_ID },
+  );
+  const res = await callTool(db, "shareMealPlan", { plan_id: FAKE_MEAL_PLAN_ID, email: "other@example.com" });
+  assert(!res.result?.isError, "expected no error");
+  assert(db._rpcCalls.some((c) => c.fn === "lookup_user_id_by_email"), "expected rpc call");
+  const b = getBuilder(db, "meal_plan_shares");
+  assert(b, "expected meal_plan_shares builder");
+  assert(b.calls.some((c) => c.method === "insert"), "expected insert call");
+});
+
+Deno.test("shareMealPlan: returns error when email not found", async () => {
+  const db = createMockDb(
+    { meal_plan_shares: [[]] },
+    { rpcResult: null, authUserId: FAKE_USER_ID },
+  );
+  const res = await callTool(db, "shareMealPlan", { plan_id: FAKE_MEAL_PLAN_ID, email: "nobody@example.com" });
+  assert(res.result?.isError, "expected error for unknown email");
+});
+
+Deno.test("shareMealPlan: returns error when sharing with yourself", async () => {
+  // rpcResult must match the requestContext user id (MOCK_CONTEXT_USER_ID),
+  // because shareMealPlan uses getUserId() (not db.auth.getUser()) for the self-check.
+  const db = createMockDb(
+    { meal_plan_shares: [[]] },
+    { rpcResult: MOCK_CONTEXT_USER_ID },
+  );
+  const res = await callTool(db, "shareMealPlan", { plan_id: FAKE_MEAL_PLAN_ID, email: "me@example.com" });
+  assert(res.result?.isError, "expected error when sharing with self");
+});
+
+Deno.test("shareMealPlan: rejects invalid email format", async () => {
+  const db = createMockDb({}, { rpcResult: null });
+  const res = await callTool(db, "shareMealPlan", { plan_id: FAKE_MEAL_PLAN_ID, email: "not-an-email" });
+  assert(res.error || res.result?.isError, "expected validation error for invalid email");
+});
+
+// --- unshareMealPlan --------------------------------------------------------
+
+Deno.test("unshareMealPlan: calls rpc lookup then deletes share row", async () => {
+  const db = createMockDb(
+    { meal_plan_shares: [[]] },
+    { rpcResult: FAKE_OTHER_USER_ID },
+  );
+  const res = await callTool(db, "unshareMealPlan", { plan_id: FAKE_MEAL_PLAN_ID, email: "other@example.com" });
+  assert(!res.result?.isError, "expected no error");
+  assert(db._rpcCalls.some((c) => c.fn === "lookup_user_id_by_email"), "expected rpc call");
+  const b = getBuilder(db, "meal_plan_shares");
+  assert(b.calls.some((c) => c.method === "delete"), "expected delete call");
+  assert(hadEqCall(b, "plan_id", FAKE_MEAL_PLAN_ID), "expected eq on plan_id");
+  assert(hadEqCall(b, "user_id", FAKE_OTHER_USER_ID), "expected eq on user_id");
+});
+
+Deno.test("unshareMealPlan: returns error when email not found", async () => {
+  const db = createMockDb(
+    { meal_plan_shares: [[]] },
+    { rpcResult: null },
+  );
+  const res = await callTool(db, "unshareMealPlan", { plan_id: FAKE_MEAL_PLAN_ID, email: "nobody@example.com" });
+  assert(res.result?.isError, "expected error for unknown email");
+});
+
+// --- addMealPlanEntry -------------------------------------------------------
+
+Deno.test("addMealPlanEntry: inserts entry with all required fields", async () => {
+  const db = createMockDb({
+    meal_plan_entries: [[{
+      id: FAKE_ENTRY_ID,
+      plan_id: FAKE_MEAL_PLAN_ID,
+      recipe_id: FAKE_RECIPE_ID,
+      planned_date: "2026-07-28",
+      meal_type: "dinner",
+      portions: 2,
+      cooking_plan_id: null,
+      created_at: "",
+    }]],
+  });
+  const res = await callTool(db, "addMealPlanEntry", {
+    plan_id: FAKE_MEAL_PLAN_ID,
+    recipe_id: FAKE_RECIPE_ID,
+    planned_date: "2026-07-28",
+    meal_type: "dinner",
+    portions: 2,
+  });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plan_entries");
+  assert(b.calls.some((c) => c.method === "insert"), "expected insert call");
+  const insertCall = b.calls.find((c) => c.method === "insert");
+  const payload = insertCall!.args[0] as Record<string, unknown>;
+  assertEquals(payload.planned_date, "2026-07-28");
+  assertEquals(payload.meal_type, "dinner");
+  assertEquals(payload.portions, 2);
+});
+
+Deno.test("addMealPlanEntry: rejects invalid meal_type", async () => {
+  const db = createMockDb({ meal_plan_entries: [[]] });
+  const res = await callTool(db, "addMealPlanEntry", {
+    plan_id: FAKE_MEAL_PLAN_ID,
+    recipe_id: FAKE_RECIPE_ID,
+    planned_date: "2026-07-28",
+    meal_type: "brunch",
+    portions: 2,
+  });
+  assert(res.error || res.result?.isError, "expected validation error for invalid meal_type");
+});
+
+Deno.test("addMealPlanEntry: rejects portions less than 1", async () => {
+  const db = createMockDb({ meal_plan_entries: [[]] });
+  const res = await callTool(db, "addMealPlanEntry", {
+    plan_id: FAKE_MEAL_PLAN_ID,
+    recipe_id: FAKE_RECIPE_ID,
+    planned_date: "2026-07-28",
+    meal_type: "lunch",
+    portions: 0,
+  });
+  assert(res.error || res.result?.isError, "expected validation error for portions < 1");
+});
+
+Deno.test("addMealPlanEntry: accepts optional cooking_plan_id", async () => {
+  const db = createMockDb({
+    meal_plan_entries: [[{
+      id: FAKE_ENTRY_ID, plan_id: FAKE_MEAL_PLAN_ID, recipe_id: FAKE_RECIPE_ID,
+      planned_date: "2026-07-28", meal_type: "lunch", portions: 2,
+      cooking_plan_id: FAKE_COOKING_PLAN_ID, created_at: "",
+    }]],
+  });
+  const res = await callTool(db, "addMealPlanEntry", {
+    plan_id: FAKE_MEAL_PLAN_ID,
+    recipe_id: FAKE_RECIPE_ID,
+    planned_date: "2026-07-28",
+    meal_type: "lunch",
+    portions: 2,
+    cooking_plan_id: FAKE_COOKING_PLAN_ID,
+  });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plan_entries");
+  const insertCall = b.calls.find((c) => c.method === "insert");
+  assertEquals((insertCall!.args[0] as Record<string, unknown>).cooking_plan_id, FAKE_COOKING_PLAN_ID);
+});
+
+// --- updateMealPlanEntry ----------------------------------------------------
+
+Deno.test("updateMealPlanEntry: updates portions and meal_type", async () => {
+  const db = createMockDb({
+    meal_plan_entries: [[{ id: FAKE_ENTRY_ID, portions: 4, meal_type: "lunch", updated_at: "" }]],
+  });
+  const res = await callTool(db, "updateMealPlanEntry", { entry_id: FAKE_ENTRY_ID, portions: 4, meal_type: "lunch" });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plan_entries");
+  assert(b.calls.some((c) => c.method === "update"), "expected update call");
+  assert(hadEqCall(b, "id", FAKE_ENTRY_ID), "expected eq on entry id");
+  const updateCall = b.calls.find((c) => c.method === "update");
+  const payload = updateCall!.args[0] as Record<string, unknown>;
+  assertEquals(payload.portions, 4);
+  assertEquals(payload.meal_type, "lunch");
+});
+
+Deno.test("updateMealPlanEntry: can assign a cooking_plan_id", async () => {
+  const db = createMockDb({
+    meal_plan_entries: [[{ id: FAKE_ENTRY_ID, cooking_plan_id: FAKE_COOKING_PLAN_ID, updated_at: "" }]],
+  });
+  const res = await callTool(db, "updateMealPlanEntry", { entry_id: FAKE_ENTRY_ID, cooking_plan_id: FAKE_COOKING_PLAN_ID });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plan_entries");
+  const updateCall = b.calls.find((c) => c.method === "update");
+  assertEquals((updateCall!.args[0] as Record<string, unknown>).cooking_plan_id, FAKE_COOKING_PLAN_ID);
+});
+
+Deno.test("updateMealPlanEntry: can unassign cooking_plan_id by setting null", async () => {
+  const db = createMockDb({
+    meal_plan_entries: [[{ id: FAKE_ENTRY_ID, cooking_plan_id: null, updated_at: "" }]],
+  });
+  const res = await callTool(db, "updateMealPlanEntry", { entry_id: FAKE_ENTRY_ID, cooking_plan_id: null });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plan_entries");
+  const updateCall = b.calls.find((c) => c.method === "update");
+  assertEquals((updateCall!.args[0] as Record<string, unknown>).cooking_plan_id, null);
+});
+
+Deno.test("updateMealPlanEntry: rejects call with no fields", async () => {
+  const db = createMockDb({ meal_plan_entries: [[]] });
+  const res = await callTool(db, "updateMealPlanEntry", { entry_id: FAKE_ENTRY_ID });
+  assert(res.result?.isError, "expected error when no fields provided");
+});
+
+// --- removeMealPlanEntry ----------------------------------------------------
+
+Deno.test("removeMealPlanEntry: chains .delete().eq('id', entry_id)", async () => {
+  const db = createMockDb({ meal_plan_entries: [[]] });
+  const res = await callTool(db, "removeMealPlanEntry", { entry_id: FAKE_ENTRY_ID });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "meal_plan_entries");
+  assert(b.calls.some((c) => c.method === "delete"), "expected delete call");
+  assert(hadEqCall(b, "id", FAKE_ENTRY_ID), "expected eq on entry id");
+});
+
+// --- addCookingPlan ---------------------------------------------------------
+
+Deno.test("addCookingPlan: inserts with plan_id and cook_date", async () => {
+  const db = createMockDb({
+    cooking_plans: [[{ id: FAKE_COOKING_PLAN_ID, plan_id: FAKE_MEAL_PLAN_ID, cook_date: "2026-07-27", notes: null, created_at: "" }]],
+  });
+  const res = await callTool(db, "addCookingPlan", { plan_id: FAKE_MEAL_PLAN_ID, cook_date: "2026-07-27" });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "cooking_plans");
+  assert(b.calls.some((c) => c.method === "insert"), "expected insert call");
+  const insertCall = b.calls.find((c) => c.method === "insert");
+  const payload = insertCall!.args[0] as Record<string, unknown>;
+  assertEquals(payload.plan_id, FAKE_MEAL_PLAN_ID);
+  assertEquals(payload.cook_date, "2026-07-27");
+});
+
+Deno.test("addCookingPlan: rejects invalid date format", async () => {
+  const db = createMockDb({ cooking_plans: [[]] });
+  const res = await callTool(db, "addCookingPlan", { plan_id: FAKE_MEAL_PLAN_ID, cook_date: "27-07-2026" });
+  assert(res.error || res.result?.isError, "expected validation error for invalid date format");
+});
+
+Deno.test("addCookingPlan: includes optional notes in insert payload", async () => {
+  const db = createMockDb({
+    cooking_plans: [[{ id: FAKE_COOKING_PLAN_ID, plan_id: FAKE_MEAL_PLAN_ID, cook_date: "2026-07-27", notes: "Batch cook pasta", created_at: "" }]],
+  });
+  const res = await callTool(db, "addCookingPlan", { plan_id: FAKE_MEAL_PLAN_ID, cook_date: "2026-07-27", notes: "Batch cook pasta" });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "cooking_plans");
+  const insertCall = b.calls.find((c) => c.method === "insert");
+  assertEquals((insertCall!.args[0] as Record<string, unknown>).notes, "Batch cook pasta");
+});
+
+// --- updateCookingPlan ------------------------------------------------------
+
+Deno.test("updateCookingPlan: chains .update() and .eq('id', cooking_plan_id)", async () => {
+  const db = createMockDb({
+    cooking_plans: [[{ id: FAKE_COOKING_PLAN_ID, cook_date: "2026-07-28", notes: null, updated_at: "" }]],
+  });
+  const res = await callTool(db, "updateCookingPlan", { cooking_plan_id: FAKE_COOKING_PLAN_ID, cook_date: "2026-07-28" });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "cooking_plans");
+  assert(b.calls.some((c) => c.method === "update"), "expected update call");
+  assert(hadEqCall(b, "id", FAKE_COOKING_PLAN_ID), "expected eq on cooking_plan_id");
+});
+
+Deno.test("updateCookingPlan: can clear notes by setting null", async () => {
+  const db = createMockDb({
+    cooking_plans: [[{ id: FAKE_COOKING_PLAN_ID, cook_date: "2026-07-28", notes: null, updated_at: "" }]],
+  });
+  const res = await callTool(db, "updateCookingPlan", { cooking_plan_id: FAKE_COOKING_PLAN_ID, notes: null });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "cooking_plans");
+  const updateCall = b.calls.find((c) => c.method === "update");
+  assertEquals((updateCall!.args[0] as Record<string, unknown>).notes, null);
+});
+
+Deno.test("updateCookingPlan: rejects call with no fields", async () => {
+  const db = createMockDb({ cooking_plans: [[]] });
+  const res = await callTool(db, "updateCookingPlan", { cooking_plan_id: FAKE_COOKING_PLAN_ID });
+  assert(res.result?.isError, "expected error when no fields provided");
+});
+
+// --- deleteCookingPlan ------------------------------------------------------
+
+Deno.test("deleteCookingPlan: chains .delete().eq('id', cooking_plan_id)", async () => {
+  const db = createMockDb({ cooking_plans: [[]] });
+  const res = await callTool(db, "deleteCookingPlan", { cooking_plan_id: FAKE_COOKING_PLAN_ID });
+  assert(!res.result?.isError, "expected no error");
+  const b = getBuilder(db, "cooking_plans");
+  assert(b.calls.some((c) => c.method === "delete"), "expected delete call");
+  assert(hadEqCall(b, "id", FAKE_COOKING_PLAN_ID), "expected eq on cooking_plan_id");
 });

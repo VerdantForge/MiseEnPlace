@@ -6,7 +6,7 @@
     "deploy": "supabase functions deploy --no-verify-jwt mcp-server"
   },
   "dependencies": {
-    "hono": "^4.9.12",
+    "hono": "^4.13.16",
     "mcp-lite": "^0.9.0"
   },
   "devDependencies": {

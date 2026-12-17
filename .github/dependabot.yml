@@ -1,0 +1,51 @@
+# Dependabot: weekly grouped version updates + grouped security updates.
+# Added per CISO scanning plan 2026-12-17 (Tier 2, section 6.1).
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directories:
+      - "/"
+      - "/site"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Zurich
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    open-pull-requests-limit: 3
+  - package-ecosystem: "deno"
+    directory: "/supabase/functions/mcp-server"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Zurich
+    groups:
+      deno-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      deno-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    open-pull-requests-limit: 3
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Zurich
+    groups:
+      githubactions-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      githubactions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    open-pull-requests-limit: 3

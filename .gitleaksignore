@@ -1,0 +1,3 @@
+# gitleaks fingerprints triaged 2026-12-17 (CISO GO): public Supabase local-dev anon key (iss=supabase-demo, role=anon).
+b624b8d30d98c9b52b947c50bc524e6ad0c3e0ff:supabase/functions/mcp-server/index.ts:jwt:74
+b624b8d30d98c9b52b947c50bc524e6ad0c3e0ff:supabase/functions/mcp-server/index.ts:curl-auth-header:73

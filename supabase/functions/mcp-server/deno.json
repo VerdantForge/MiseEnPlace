@@ -9,7 +9,7 @@
   },
   "imports": {
     "@supabase/supabase-js": "npm:@supabase/supabase-js@^2",
-    "hono": "npm:hono@^4.6.14",
+    "hono": "npm:hono@^5.0.3",
     "mcp-lite": "npm:mcp-lite@0.8.2",
     "zod": "npm:zod@^4.1.12"
   }

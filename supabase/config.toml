@@ -14,6 +14,9 @@ additional_redirect_urls = [
 	"http://localhost:6274/oauth/callback/debug",
 	"http://localhost:19876/mcp/oauth/callback",
 	"http://127.0.0.1:19876/mcp/oauth/callback",
+	"http://localhost:5173/reset-password",
+	"http://127.0.0.1:5173/reset-password",
+	"https://miseenplaceauth.netlify.app/reset-password",
 ]
 
 [auth.oauth_server]

@@ -43,7 +43,7 @@ directly from the browser — no proxy needed.
 ```
 site/                                       # Netlify static auth UI (Vite + TypeScript)
 ├── src/
-│   ├── main.ts                             # Sign-in / consent page logic
+│   ├── main.ts                             # Sign-in, consent, password reset, and password change
 │   └── styles.css                          # Warm, earthy design
 ├── index.html
 ├── package.json
@@ -89,6 +89,8 @@ supabase functions serve --no-verify-jwt mcp-server
 cd site
 npm install
 npm run dev   # → http://localhost:5173/authorize?authorization_id=<id>
+              #    password reset:  http://localhost:5173/forgot-password
+              #    change password: http://localhost:5173/account
 ```
 
 Copy `site/.env.example` to `site/.env` and fill in your local Supabase credentials:
@@ -178,7 +180,9 @@ Go to **Authentication → URL Configuration** and set:
 | Setting | Value |
 |---|---|
 | **Site URL** | `https://<site-name>.netlify.app` |
-| **Redirect URLs** | Add your MCP client callback URLs (e.g. `http://localhost:6274/oauth/callback`) |
+| **Redirect URLs** | Add your MCP client callback URLs (e.g. `http://localhost:6274/oauth/callback`) and the password-reset callback `https://<site-name>.netlify.app/reset-password`. Local Vite development also needs `http://localhost:5173/reset-password`. |
+
+Password reset emails use `redirectTo` = `{origin}/reset-password`. For the production auth UI that is `https://miseenplaceauth.netlify.app/reset-password`.
 
 This is required so Supabase Auth trusts requests that originate from the Netlify domain. Without it, the browser's direct calls to `/auth/v1/oauth/authorizations/*` will be rejected with `"unauthorized request origin"`.
 
